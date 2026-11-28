@@ -2,6 +2,7 @@ import os
 import json
 import asyncio
 import requests
+from io import BytesIO
 from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 
@@ -81,10 +82,34 @@ SHEIKH_IDS_REV = {v: k for k, v in SHEIKH_IDS.items()}
 STYLE_IDS = {"مرتل": "m","مجود": "j","تلاوات نادرة": "r",}
 STYLE_IDS_REV = {v: k for k, v in STYLE_IDS.items()}
 
+# ===== التعديل 1: سيرفرات كتير للمجود =====
 MUJAWWAD_SERVERS = {
-    "abdulbasit_mujawwad": "https://server7.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
-    "husary_mujawwad": "https://server13.mp3quran.net/husr/Almusshaf-Al-Mojawwad/",
-    "minshawi_mujawwad": "https://server10.mp3quran.net/minsh/Almusshaf-Al-Mojawwad/",
+    "abdulbasit_mujawwad": [
+        "https://server7.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+        "https://server8.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+        "https://server12.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+        "https://server6.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+    ],
+    "husary_mujawwad": [
+        "https://server13.mp3quran.net/husr/Almusshaf-Al-Mojawwad/",
+        "https://server8.mp3quran.net/husr/Almusshaf-Al-Mojawwad/",
+        "https://server6.mp3quran.net/husr/Almusshaf-Al-Mojawwad/",
+    ],
+    "minshawi_mujawwad": [
+        "https://server10.mp3quran.net/minsh/Almusshaf-Al-Mojawwad/",
+        "https://server8.mp3quran.net/minsh/Almusshaf-Al-Mojawwad/",
+        "https://server6.mp3quran.net/minsh/Almusshaf-Al-Mojawwad/",
+    ],
+    "abdulbasit_rare": [
+        "https://server7.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+        "https://server8.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+        "https://server12.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+        "https://server6.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+    ],
+    "haram_makki": [
+        "https://server7.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+        "https://server8.mp3quran.net/basit/Almusshaf-Al-Mojawwad/",
+    ],
 }
 
 RARE_TILAWAT = {
@@ -102,11 +127,41 @@ RARE_TILAWAT = {
     "💎 عبس - مجود نادر": "https://server7.mp3quran.net/basit/Almusshaf-Al-Mojawwad/080.mp3",
 }
 
+def get_mujawwad_urls(code, surah_num):
+    servers = MUJAWWAD_SERVERS.get(code, [])
+    if isinstance(servers, str):
+        servers = [servers]
+    return [f"{s}{surah_num:03d}.mp3" for s in servers]
+
 def get_mujawwad_url(code, surah_num):
-    server = MUJAWWAD_SERVERS.get(code)
-    if server:
-        return f"{server}{surah_num:03d}.mp3"
-    return None
+    urls = get_mujawwad_urls(code, surah_num)
+    return urls[0] if urls else None
+
+def get_rare_urls(url):
+    # لو لينك نادر على server7، اعمل منه نسخ على باقي السيرفرات
+    if "server7.mp3quran.net" in url:
+        urls = [url]
+        for srv in ["server8", "server12", "server6"]:
+            urls.append(url.replace("server7.mp3quran.net", f"{srv}.mp3quran.net"))
+        return urls
+    return [url]
+
+# ===== التعديل 2: تحميل الصوت عند البوت الأول =====
+def download_audio_file(urls):
+    if isinstance(urls, str):
+        urls = [urls]
+    for url in urls:
+        try:
+            print(f"Trying download: {url}")
+            r = requests.get(url, timeout=60, headers={'User-Agent': 'Mozilla/5.0'})
+            if r.status_code == 200 and len(r.content) > 10000:
+                bio = BytesIO(r.content)
+                bio.name = "audio.mp3"
+                return bio, url
+        except Exception as e:
+            print(f"Download failed {url}: {e}")
+            continue
+    return None, None
 
 def sheikhs_keyboard():
     kb = []
@@ -291,7 +346,6 @@ def get_next_prayer_text(data):
             return f"⏰ الصلاة الجاية: {name}\n🕐 الساعة: {t}\n⏳ باقي عليها: {hh} ساعة و {mm} دقيقة"
     return f"⏰ الصلاة الجاية: الفجر بكرة\n🕐 الساعة: {clean_prayer_time(timings['Fajr'])}"
 
-# ===== دالة معلومات السورة - مشتركة =====
 def build_surah_info(n, text, reciter_name, style_name):
     try:
         data = requests.get(f"https://api.alquran.cloud/v1/surah/{n}/quran-uthmani", timeout=15).json()['data']
@@ -766,13 +820,19 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("💎 تلاوات نادرة - عبدالباسط عبدالصمد\n\nاختر التلاوة 👇", reply_markup=rare_keyboard())
         return
 
+    # ===== التعديل 2 هنا: التلاوات النادرة بقت تجرب سيرفرات كتير + تحميل =====
     if text in RARE_TILAWAT:
         url = RARE_TILAWAT[text]
-        await update.message.reply_text(f"جاري تحميل {text} ...")
-        try:
-            await update.message.reply_audio(audio=url, title=text, performer="عبدالباسط عبدالصمد - تلاوة نادرة", caption=f"💎 {text}\nعبدالباسط عبدالصمد - تلاوة نادرة 🤍")
-        except:
-            await update.message.reply_text(f"اسمعها من هنا:\n{url}")
+        urls_to_try = get_rare_urls(url)
+        await update.message.reply_text(f"⏳ جاري تحميل {text} ...")
+        audio_file, used_url = download_audio_file(urls_to_try)
+        if audio_file:
+            try:
+                await update.message.reply_audio(audio=audio_file, title=text, performer="عبدالباسط عبدالصمد - تلاوة نادرة", caption=f"💎 {text}\nعبدالباسط عبدالصمد - تلاوة نادرة 🤍")
+            except:
+                await update.message.reply_text(f"اسمعها من هنا:\n{used_url}")
+        else:
+            await update.message.reply_text(f"اسمعها من هنا:\n{urls_to_try[0]}")
         return
 
     if text == "🎧 الاستماع للقرآن":
@@ -1025,19 +1085,49 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # المعلومات أولا
             info_text = build_surah_info(n, text, reciter_name, style_name)
             await update.message.reply_text(info_text)
-            # الصوت بعدها
-            audio_url = get_audio_url(code, n)
-            if code == "ar.muhammadrafat" and audio_url is None:
-                await update.message.reply_text(f"⚠️ سورة {text} مش متوفرة بصوت الشيخ محمد رفعت حاليا")
-                try:
-                    await update.message.reply_audio(audio=f"https://cdn.islamic.network/quran/audio-surah/128/ar.abdulbasitmurattal/{n}.mp3", title=text, performer="عبدالباسط عبدالصمد", caption=f"🎧 سورة {text} - عبدالباسط عبدالصمد")
-                except:
-                    pass
+            # الصوت بعدها - تجربة سيرفرات كتير + تحميل عند البوت
+            if code == "ar.muhammadrafat":
+                audio_url = get_audio_url(code, n)
+                if audio_url is None:
+                    await update.message.reply_text(f"⚠️ سورة {text} مش متوفرة بصوت الشيخ محمد رفعت حاليا")
+                    try:
+                        await update.message.reply_audio(audio=f"https://cdn.islamic.network/quran/audio-surah/128/ar.abdulbasitmurattal/{n}.mp3", title=text, performer="عبدالباسط عبدالصمد", caption=f"🎧 سورة {text} - عبدالباسط عبدالصمد")
+                    except:
+                        pass
+                else:
+                    audio_file, used_url = download_audio_file([audio_url])
+                    if audio_file:
+                        try:
+                            await update.message.reply_audio(audio=audio_file, title=text, performer=f"{reciter_name} - {style_name}", caption=f"🎧 سورة {text} - {reciter_name} - {style_name}")
+                        except:
+                            await update.message.reply_text(f"اسمعها من هنا:\n{used_url}")
+                    else:
+                        await update.message.reply_text("⚠️ الصوت مش متوفر دلوقتي، جرب تاني")
+            elif code in MUJAWWAD_SERVERS:
+                urls_to_try = get_mujawwad_urls(code, n)
+                # لو مجود نادر، جرب كمان المرتل كبديل أخير
+                if code in ["abdulbasit_rare"]:
+                    urls_to_try = urls_to_try + [f"https://cdn.islamic.network/quran/audio-surah/128/ar.abdulbasitmurattal/{n}.mp3"]
+                audio_file, used_url = download_audio_file(urls_to_try)
+                if audio_file:
+                    try:
+                        await update.message.reply_audio(audio=audio_file, title=text, performer=f"{reciter_name} - {style_name}", caption=f"🎧 سورة {text} - {reciter_name} - {style_name}")
+                    except Exception as e:
+                        print(f"Audio error: {e}")
+                        await update.message.reply_text(f"اسمعها من هنا:\n{used_url}")
+                else:
+                    await update.message.reply_text("⚠️ الصوت مش متوفر دلوقتي، جرب تاني")
             else:
-                try:
-                    await update.message.reply_audio(audio=audio_url, title=text, performer=f"{reciter_name} - {style_name}", caption=f"🎧 سورة {text} - {reciter_name} - {style_name}")
-                except Exception as e:
-                    print(f"Audio error: {e}")
+                audio_url = get_audio_url(code, n)
+                urls_to_try = [audio_url] if audio_url else []
+                audio_file, used_url = download_audio_file(urls_to_try)
+                if audio_file:
+                    try:
+                        await update.message.reply_audio(audio=audio_file, title=text, performer=f"{reciter_name} - {style_name}", caption=f"🎧 سورة {text} - {reciter_name} - {style_name}")
+                    except Exception as e:
+                        print(f"Audio error: {e}")
+                        await update.message.reply_text("⚠️ الصوت مش متوفر دلوقتي، جرب تاني")
+                else:
                     await update.message.reply_text("⚠️ الصوت مش متوفر دلوقتي، جرب تاني")
             try:
                 await msg.delete()
