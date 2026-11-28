@@ -138,7 +138,6 @@ def get_mujawwad_url(code, surah_num):
     return urls[0] if urls else None
 
 def get_rare_urls(url):
-    # لو لينك نادر على server7، اعمل منه نسخ على باقي السيرفرات
     if "server7.mp3quran.net" in url:
         urls = [url]
         for srv in ["server8", "server12", "server6"]:
@@ -146,14 +145,14 @@ def get_rare_urls(url):
         return urls
     return [url]
 
-# ===== التعديل 2: تحميل الصوت عند البوت الأول =====
-def download_audio_file(urls):
+# ===== التعديل 2: تحميل في الخلفية عشان ميعلقش البوت =====
+def _download_sync(urls):
     if isinstance(urls, str):
         urls = [urls]
     for url in urls:
         try:
             print(f"Trying download: {url}")
-            r = requests.get(url, timeout=60, headers={'User-Agent': 'Mozilla/5.0'})
+            r = requests.get(url, timeout=30, headers={'User-Agent': 'Mozilla/5.0'})
             if r.status_code == 200 and len(r.content) > 10000:
                 bio = BytesIO(r.content)
                 bio.name = "audio.mp3"
@@ -162,6 +161,9 @@ def download_audio_file(urls):
             print(f"Download failed {url}: {e}")
             continue
     return None, None
+
+async def download_audio_file(urls):
+    return await asyncio.to_thread(_download_sync, urls)
 
 def sheikhs_keyboard():
     kb = []
@@ -820,12 +822,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("💎 تلاوات نادرة - عبدالباسط عبدالصمد\n\nاختر التلاوة 👇", reply_markup=rare_keyboard())
         return
 
-    # ===== التعديل 2 هنا: التلاوات النادرة بقت تجرب سيرفرات كتير + تحميل =====
     if text in RARE_TILAWAT:
         url = RARE_TILAWAT[text]
         urls_to_try = get_rare_urls(url)
         await update.message.reply_text(f"⏳ جاري تحميل {text} ...")
-        audio_file, used_url = download_audio_file(urls_to_try)
+        audio_file, used_url = await download_audio_file(urls_to_try)
         if audio_file:
             try:
                 await update.message.reply_audio(audio=audio_file, title=text, performer="عبدالباسط عبدالصمد - تلاوة نادرة", caption=f"💎 {text}\nعبدالباسط عبدالصمد - تلاوة نادرة 🤍")
@@ -1078,14 +1079,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data['mode'] = 'read'
             return
 
-        # ===== التعديل الجديد هنا =====
-        # 1- الاستماع: معلومات + صوت فقط
         if mode == 'listen':
             msg = await update.message.reply_text(f"🎧 جاري تحميل سورة {text} - {reciter_name} ...")
-            # المعلومات أولا
             info_text = build_surah_info(n, text, reciter_name, style_name)
             await update.message.reply_text(info_text)
-            # الصوت بعدها - تجربة سيرفرات كتير + تحميل عند البوت
             if code == "ar.muhammadrafat":
                 audio_url = get_audio_url(code, n)
                 if audio_url is None:
@@ -1095,7 +1092,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     except:
                         pass
                 else:
-                    audio_file, used_url = download_audio_file([audio_url])
+                    audio_file, used_url = await download_audio_file([audio_url])
                     if audio_file:
                         try:
                             await update.message.reply_audio(audio=audio_file, title=text, performer=f"{reciter_name} - {style_name}", caption=f"🎧 سورة {text} - {reciter_name} - {style_name}")
@@ -1105,10 +1102,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         await update.message.reply_text("⚠️ الصوت مش متوفر دلوقتي، جرب تاني")
             elif code in MUJAWWAD_SERVERS:
                 urls_to_try = get_mujawwad_urls(code, n)
-                # لو مجود نادر، جرب كمان المرتل كبديل أخير
                 if code in ["abdulbasit_rare"]:
                     urls_to_try = urls_to_try + [f"https://cdn.islamic.network/quran/audio-surah/128/ar.abdulbasitmurattal/{n}.mp3"]
-                audio_file, used_url = download_audio_file(urls_to_try)
+                audio_file, used_url = await download_audio_file(urls_to_try)
                 if audio_file:
                     try:
                         await update.message.reply_audio(audio=audio_file, title=text, performer=f"{reciter_name} - {style_name}", caption=f"🎧 سورة {text} - {reciter_name} - {style_name}")
@@ -1118,24 +1114,26 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 else:
                     await update.message.reply_text("⚠️ الصوت مش متوفر دلوقتي، جرب تاني")
             else:
+                # المرتل: ابعته لينك على طول - سريع ومش محتاج تحميل
                 audio_url = get_audio_url(code, n)
-                urls_to_try = [audio_url] if audio_url else []
-                audio_file, used_url = download_audio_file(urls_to_try)
-                if audio_file:
-                    try:
-                        await update.message.reply_audio(audio=audio_file, title=text, performer=f"{reciter_name} - {style_name}", caption=f"🎧 سورة {text} - {reciter_name} - {style_name}")
-                    except Exception as e:
-                        print(f"Audio error: {e}")
+                try:
+                    await update.message.reply_audio(audio=audio_url, title=text, performer=f"{reciter_name} - {style_name}", caption=f"🎧 سورة {text} - {reciter_name} - {style_name}")
+                except Exception as e:
+                    print(f"Audio direct failed: {e}, trying download")
+                    audio_file, used_url = await download_audio_file([audio_url] if audio_url else [])
+                    if audio_file:
+                        try:
+                            await update.message.reply_audio(audio=audio_file, title=text, performer=f"{reciter_name} - {style_name}", caption=f"🎧 سورة {text} - {reciter_name} - {style_name}")
+                        except:
+                            await update.message.reply_text("⚠️ الصوت مش متوفر دلوقتي، جرب تاني")
+                    else:
                         await update.message.reply_text("⚠️ الصوت مش متوفر دلوقتي، جرب تاني")
-                else:
-                    await update.message.reply_text("⚠️ الصوت مش متوفر دلوقتي، جرب تاني")
             try:
                 await msg.delete()
             except:
                 pass
             return
 
-        # 2- القراءة: معلومات + نص فقط - من غير صوت
         if mode == 'read':
             msg = await update.message.reply_text(f"📖 جاري تحميل سورة {text} ...")
             info_text = build_surah_info(n, text, reciter_name, style_name)
